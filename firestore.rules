@@ -1,0 +1,58 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function text(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+
+    match /notes/{noteId} {
+      // Anyone can read, so juniors do not need an account to browse.
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['type', 'topic', 'title', 'body', 'role',
+             'branch', 'year', 'authorId', 'authorName', 'upvotes', 'createdAt'])
+        && request.resource.data.type in ['interview', 'tip']
+        && text(request.resource.data.topic, 1, 40)
+        && text(request.resource.data.title, 5, 100)
+        && text(request.resource.data.body, 40, 3000)
+        && text(request.resource.data.role, 0, 40)
+        && request.resource.data.branch in ['CSE', 'IT', 'AI & DS', 'ECE', 'EEE', 'Mechanical', 'Civil', 'Other']
+        && request.resource.data.year is int
+        && request.resource.data.year >= 2015 && request.resource.data.year <= 2035
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.authorName == request.auth.token.get('name', 'A senior')
+        && request.resource.data.upvotes == 0
+        && request.resource.data.createdAt == request.time;
+
+      // The only allowed edit is a vote: +1 together with creating my vote doc,
+      // or -1 together with deleting it.
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['upvotes'])
+        && (
+          (request.resource.data.upvotes == resource.data.upvotes + 1
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/votes/$(noteId))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/votes/$(noteId)))
+          ||
+          (request.resource.data.upvotes == resource.data.upvotes - 1
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid)/votes/$(noteId))
+            && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/votes/$(noteId)))
+        );
+
+      allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
+    }
+
+    // One doc per user per note, so one upvote each.
+    match /users/{uid}/votes/{noteId} {
+      allow read: if signedIn() && request.auth.uid == uid;
+
+      allow create: if signedIn() && request.auth.uid == uid
+        && getAfter(/databases/$(database)/documents/notes/$(noteId)).data.upvotes
+           == get(/databases/$(database)/documents/notes/$(noteId)).data.upvotes + 1;
+
+      allow delete: if signedIn() && request.auth.uid == uid
+        && getAfter(/databases/$(database)/documents/notes/$(noteId)).data.upvotes
+           == get(/databases/$(database)/documents/notes/$(noteId)).data.upvotes - 1;
+    }
+  }
+}
